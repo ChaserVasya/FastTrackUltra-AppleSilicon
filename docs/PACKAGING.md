@@ -21,7 +21,7 @@ make package
 Artifacts are placed in `build/packages/`:
 
 - `FastTrackUltra-<version>-<build-id>-install.pkg`
-- `FastTrackUltra-<version>-<build-id>-uninstall.pkg`
+- `FastTrackUltra-<version>-<build-id>-uninstall.zip`
 - `FastTrackUltra-<version>-<build-id>-manifest.json`
 
 Both device models share the installer. Its welcome text states that Ultra 8R
@@ -41,8 +41,9 @@ The root MIT `LICENSE` is included in the driver bundle and both packages.
 wraps it with `productbuild`. The signed driver is included alongside the
 postinstall script, which invokes the shared deployer. This permits staging,
 backup and rollback before the HAL directory changes; macOS Installer never
-copies a partially built driver directly into HAL. A separate scripts-only
-package removes the driver. Receipts do not inventory the deployed bundle;
+copies a partially built driver directly into HAL. A separate uninstall app
+calls the same deployer with a native administrator prompt, without an Installer
+destination screen. Receipts do not inventory the deployed bundle;
 use the supplied uninstaller rather than treating `pkgutil --forget` as removal.
 
 The builder extracts each resulting product with `pkgutil --expand-full`,
@@ -107,8 +108,9 @@ SIGN_IDENTITY='Developer ID Application: ...' \
 INSTALLER_SIGN_IDENTITY='Developer ID Installer: ...' make package
 ```
 
-The staged driver is signed with hardened runtime and a secure timestamp;
-`productbuild` signs both products. This signing path is implemented but was
+The staged driver and uninstall app use the application identity, with hardened
+runtime and a secure timestamp; `productbuild` signs the install product. This
+signing path is implemented but was
 not exercised with a Developer ID certificate during this change. The builder
 does not submit anything to Apple. Notarization, stapling, Gatekeeper assessment,
 fresh-Mac install/update/remove testing and loaded-build/audio verification are

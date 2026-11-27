@@ -155,7 +155,7 @@ class PackageDefinitionTests(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         import xml.etree.ElementTree as ET
-        for action in ('install', 'remove'):
+        for action in ('install',):
             doc = ET.fromstring(module.distribution(action, '0.1.0', 'driver-component.pkg'))
             self.assertEqual(doc.find('options').get('hostArchitectures'), 'arm64')
             self.assertEqual(doc.find('volume-check/allowed-os-versions/os-version').get('min'), '14.0')

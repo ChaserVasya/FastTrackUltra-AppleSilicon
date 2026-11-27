@@ -46,6 +46,43 @@ def distribution(action, version, component_name):
     return ET.tostring(doc, encoding='utf-8', xml_declaration=True)
 
 
+def build_uninstall_app(out, version, build_id, temporary):
+    app = temporary / 'Uninstall Fast Track Ultra.app'
+    source = temporary / 'uninstall.applescript'
+    source.write_text('''on run
+    set deployer to POSIX path of (path to me) & "Contents/Resources/deploy_hal.sh"
+    try
+        do shell script "/bin/sh " & quoted form of deployer & " remove --restart" with administrator privileges
+        display dialog "Fast Track Ultra driver removed." buttons {"OK"} default button 1 with title "Fast Track Ultra"
+    on error errMsg number errNum
+        if errNum is not -128 then
+            display dialog "Could not remove the Fast Track Ultra driver: " & errMsg buttons {"OK"} default button 1 with title "Fast Track Ultra" with icon stop
+        end if
+    end try
+end run
+''')
+    run('/usr/bin/osacompile', '-o', app, source)
+    resources = app / 'Contents/Resources'
+    shutil.copy2(ROOT / 'scripts/deploy_hal.sh', resources / 'deploy_hal.sh')
+    shutil.copy2(ROOT / 'LICENSE', resources / 'LICENSE')
+    info_path = app / 'Contents/Info.plist'
+    info = plistlib.loads(info_path.read_bytes())
+    for key in tuple(info):
+        if key.startswith('NS') and key.endswith('UsageDescription'):
+            del info[key]
+    info['NSSystemAdministrationUsageDescription'] = 'Remove the Fast Track Ultra driver with administrator privileges.'
+    info['LSMinimumSystemVersion'] = '14.0'
+    info.pop('LSMinimumSystemVersionByArchitecture', None)
+    info_path.write_bytes(plistlib.dumps(info))
+    run('/bin/sh', ROOT / 'scripts/sign.sh', app)
+    if (resources / 'deploy_hal.sh').read_bytes() != (ROOT / 'scripts/deploy_hal.sh').read_bytes():
+        raise SystemExit('Uninstall app deployer differs from the source')
+    product = out / f'FastTrackUltra-{version}-{build_id}-uninstall.zip'
+    run('/usr/bin/ditto', '-c', '-k', '--keepParent', app, product)
+    print('Created:', product)
+    return product
+
+
 def main():
     from build_identity import prepare
     prepare(ROOT)
@@ -60,7 +97,7 @@ def main():
     out = ROOT / 'build/packages'
     out.mkdir(parents=True, exist_ok=True)
     manifest = {'version': version, 'build_id': build_id, 'source': metadata,
-                'signing': 'Developer ID requested; not notarized' if os.getenv('INSTALLER_SIGN_IDENTITY') else 'unsigned development packages',
+                'signing': 'Developer ID requested; not notarized' if os.getenv('INSTALLER_SIGN_IDENTITY') else 'unsigned development artifacts',
                 'hardware_qualification': 'See docs/STATUS.md; this infrastructure build has not been installed or audio-tested.',
                 'packaging_source_sha256': {
                     str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -69,7 +106,7 @@ def main():
                 'files': {}}
     with tempfile.TemporaryDirectory(prefix='ftu-packaging-', dir=ROOT / 'build') as temporary:
         temp = Path(temporary)
-        for action in ('install', 'remove'):
+        for action in ('install',):
             work = temp / action
             scripts = work / 'scripts'
             scripts.mkdir(parents=True)
@@ -133,9 +170,11 @@ exec /bin/sh "$here/deploy_hal.sh" ''' + invocation + ' --restart\n')
             shutil.copy2(product, target)
             manifest['files'][name] = hashlib.sha256(target.read_bytes()).hexdigest()
             print('Created:', target)
+        uninstall = build_uninstall_app(out, version, build_id, temp)
+        manifest['files'][uninstall.name] = hashlib.sha256(uninstall.read_bytes()).hexdigest()
         manifest['deployment_script_sha256'] = hashlib.sha256((ROOT / 'scripts/deploy_hal.sh').read_bytes()).hexdigest()
         (out / f'FastTrackUltra-{version}-{build_id}-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
-    print('Local development packages only. No system files or audio settings were changed.')
+    print('Local development artifacts only. No system files or audio settings were changed.')
 
 
 if __name__ == '__main__':

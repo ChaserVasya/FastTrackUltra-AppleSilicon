@@ -92,8 +92,8 @@ To remove the driver:
 make uninstall
 ```
 
-For nontechnical users, maintainers can build double-clickable install and
-uninstall packages using `make package`. Current packages are unsigned development
+For nontechnical users, maintainers can build an install package and a small
+uninstall app using `make package`. Current artifacts are unsigned development
 artifacts; there is no signed/notarized public release. The new package deployment
 path still needs a live-system trial. See [installation](docs/INSTALLATION.md)
 for setup, removal and troubleshooting, and [packaging](docs/PACKAGING.md)

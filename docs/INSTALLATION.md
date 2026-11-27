@@ -9,7 +9,7 @@ broader hardware qualification remains open.
 ## Packages: no build tools needed
 
 Maintainers can run `make package` to create an install package and a matching
-uninstall package in `build/packages/`. Open the **install** package in Finder
+uninstall app ZIP in `build/packages/`. Open the **install** package in Finder
 and follow macOS Installer. It requests an administrator password. Quit audio
 applications first because installing or removing the driver restarts CoreAudio.
 
@@ -112,7 +112,8 @@ With a prebuilt package, open the newer install package. Replaced bundles are ke
 /Library/Audio/Plug-Ins/FastTrackUltra-Backups/
 ```
 
-For removal, use the matching uninstall package, or from the source folder:
+For removal, unzip the matching uninstall ZIP and open **Uninstall Fast Track Ultra**,
+or from the source folder:
 
 ```sh
 make uninstall

@@ -16,7 +16,7 @@ existing target directory or inherited build outputs were needed.
 | `make test-app` | Five application-audit regressions passed |
 | `make test-fixtures` | All 38 retained fixture files matched archive hashes and sizes |
 | `cargo clippy --workspace --all-targets --release --offline -- -D warnings` | Passed |
-| `make package` | Install/uninstall packages built, extracted and validated |
+| `make package` | Install package and uninstall app built, extracted and validated |
 | Production-source comparison | Rust, HAL, shared ABI and USB transport matched the final archive byte-for-byte |
 | Documentation links | Local targets and pinned archive paths verified against the final archive tree |
 
