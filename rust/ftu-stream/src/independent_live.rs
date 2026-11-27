@@ -929,20 +929,18 @@ pub(super) unsafe fn worker(
     startup.before(rates);
     shared.startup.publish(&startup);
 
-    if config_status != 0
-        || length > config.len()
-        || !ftu_protocol::validate_profile(&config[..length], false)
-        || !ftu_protocol::validate_profile(&config[..length], true)
-        || !rates.valid()
-        || info.callback_fault != 0
-        || info.timebase_numer == 0
-        || info.timebase_denom == 0
-    {
-        startup.header[4] = 2;
-        shared.startup.publish(&startup);
-        session.stop("setup_precondition");
-        shared.fault.store(3, SeqCst);
-    } else {
+    if prime_startup(
+        &shared,
+        &mut session,
+        ctx,
+        config_status,
+        &config,
+        length,
+        &info,
+        ops,
+        factory,
+        &mut startup,
+    ) {
         shared
             .worker_timing
             .configure_geometry(info.timebase_numer, info.timebase_denom, LIVE);

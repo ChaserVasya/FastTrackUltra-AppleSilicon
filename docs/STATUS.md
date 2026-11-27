@@ -1,5 +1,22 @@
 # Current status
 
+**27–28 November: an initial Ultra 8R fix passed hardware checks; the reviewed
+refactor still needs a hardware check.** On a MacBook Air M1 running macOS
+26.6.2, the initial `dev-4129455463d8cbfe` implementation primed both endpoints
+to 96 kHz in native open, then selected 48 kHz. It completed two eight-second
+512-frame duplex silence runs with clean teardown and no steady loss, followed
+by owner-confirmed REAPER playback and recording. Startup playback-miss counts
+were 2621 and 2585; they are not steady-state loss.
+
+Review found that this initial implementation broke the independent worker's
+rate precondition and dropped the unknown-length USB sentinel. The reviewed
+`dev-0416cc58b109440d` build moves 96 kHz OUT→IN priming under Rust startup
+control, preserves cancellation and diagnostics, shares the path with the
+independent worker and permits fallback only when both endpoints still read
+48 kHz. Its clean full offline suite passed, including independent native/HAL
+checks. **No hardware run was possible for this refactored binary; the earlier
+hardware result is not reused as its qualification.**
+
 **3 November: bounded retries after failed recovery startup are ready for hardware testing.**
 On 2 November, the installed `dev-fdb892cf3bcabfec` had a clean output-deadline failure during
 recovery startup, then permanently refused more attempts with one client still
@@ -174,7 +191,7 @@ confirmed all five pairs clean and correctly routed.
 | Area | Evidence | Remaining limits |
 |---|---|---|
 | Desktop Ultra | Native 48 kHz, eight Float32 inputs/outputs published | More units/Macs/OS versions and all-channel tests |
-| Ultra 8R | Product ID recognized by shared driver | Hardware not tested |
+| Ultra 8R | Initial native-open fix: two short duplex runs plus REAPER playback/recording on one M1 unit | Reviewed Rust-startup refactor is offline-tested only; more units/channels/sessions remain open |
 | Playback | Qualified checkpoint: two ten-minute output-3 duplex tests and owner-confirmed clean output-1/2 tones | Longer music sessions and other outputs |
 | Recording | Qualified checkpoint: two ten-minute input-4 captures; prior qualified build: 216-second GarageBand take with all 36 chirps | Other inputs; input-3 same-channel loop saturation unresolved |
 | Buffers | Qualified checkpoint: two loopback starts each at actual 64–4096 frames | External minimum 15 differs from declared 64; below 64 unqualified |

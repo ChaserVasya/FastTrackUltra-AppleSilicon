@@ -2,7 +2,9 @@
 
 This is an early development driver for Apple Silicon Macs. Start with the
 [current status](STATUS.md): desktop Ultra playback is confirmed at 48 kHz;
-Ultra 8R is a joint target but is not hardware-qualified.
+one Ultra 8R passed short duplex checks and REAPER playback/recording with
+the initial fix. The reviewed Rust-startup refactor is offline-tested only;
+broader hardware qualification remains open.
 
 ## Packages: no build tools needed
 
@@ -24,8 +26,8 @@ After installation:
 3. Turn monitor volume down, then play audio and raise it gradually.
 4. Use **48 kHz** in your DAW. The driver currently offers no other native rate.
 
-No separate driver download is needed for Ultra 8R, but do not treat its
-inclusion in the bundle as evidence that it has been tested.
+No separate driver download is needed for Ultra 8R. Current evidence covers
+one M1 unit at 48 kHz, not every Ultra 8R, Mac, channel or session type.
 
 ## Building from source
 

@@ -1,6 +1,6 @@
 /* macOS mechanics only. Scheduling, PCM, feedback and stop/drain policy live
- * in rust/ftu-stream. Live startup permits only a bounded 48 kHz endpoint SET;
- * standalone probes remain GET-only. No mixer writes. */
+ * in rust/ftu-stream. Live startup permits bounded 96 kHz discovery SETs and
+ * 48 kHz streaming SETs; standalone probes remain GET-only. No mixer writes. */
 #include "duplex.h"
 #include "../../shared/ftu_native.h"
 #include <CoreFoundation/CoreFoundation.h>
@@ -499,6 +499,16 @@ int32_t ftu_usb_discover(struct ftu_usb_unit *unit)
     if(result!=FTU_USB_ONE)memset(unit,0,sizeof *unit);
     return result;
 }
+static IOReturn set_rate_request(IOUSBDeviceInterface500 **dev,uint16_t endpoint,uint32_t hz,uint32_t *actual)
+{
+    *actual=UINT32_MAX;
+    uint8_t bytes[3]={(uint8_t)hz,(uint8_t)(hz>>8),(uint8_t)(hz>>16)};
+    IOUSBDevRequestTO q={0};q.bmRequestType=0x22;q.bRequest=0x01;
+    q.wValue=0x0100;q.wIndex=endpoint;q.wLength=3;q.pData=bytes;
+    q.noDataTimeout=q.completionTimeout=500;q.wLenDone=UINT32_MAX;
+    IOReturn status=(*dev)->DeviceRequestTO(dev,&q);
+    *actual=q.wLenDone;return status;
+}
 /* registry!=0 pins the open to one USB enumeration: a replug at the same
  * location (new entry ID) is refused until the HAL detaches and rebinds. The
  * entry ID is checked on the retained service, before any user client exists. */
@@ -559,27 +569,28 @@ static int32_t live_configure_thread(void *ctx,const struct ftu_thread_schedule 
     mach_port_deallocate(mach_task_self(),thread);return result;
 }
 /* Worker-only mechanism; Rust selects order and gates admission on readback.
- * Never accept an arbitrary rate, inactive interface or an outstanding transfer. */
+ * Reject arbitrary rates, streaming SETs on inactive interfaces and used slots. */
 static int32_t live_set_rate(void *ctx,uint32_t direction,uint32_t hz,uint32_t *actual)
 {
     if(actual)*actual=UINT32_MAX;
     struct native *c=ctx;
-    if(!c || c!=pool_context || !actual || direction>1 || hz!=48000 || !c->dev || !c->count)
+    if(!c || c!=pool_context || !actual || direction>1 || (hz!=48000 && hz!=96000) || !c->dev)
         return kIOReturnBadArgument;
 #ifdef FTU_INDEPENDENT
     if(c->route_attached)return kIOReturnNotPermitted;
 #endif
-    for(unsigned d=0;d<2;d++){
-        struct endpoint *e=&c->ep[d];
-        if(!e->opened || !e->intf || !e->alt_attempted || !e->pipe)return kIOReturnNotOpen;
-        for(unsigned i=0;i<c->count;i++)if(e->blocks[i].used)return kIOReturnBusy;
+    if(hz==96000){
+        if(c->count || c->entries)return kIOReturnBusy;
+        for(unsigned d=0;d<2;d++)if(c->ep[d].opened || c->ep[d].intf || c->ep[d].alt_attempted)return kIOReturnBusy;
+    }else{
+        if(!c->count)return kIOReturnBadArgument;
+        for(unsigned d=0;d<2;d++){
+            struct endpoint *e=&c->ep[d];
+            if(!e->opened || !e->intf || !e->alt_attempted || !e->pipe)return kIOReturnNotOpen;
+            for(unsigned i=0;i<c->count;i++)if(e->blocks[i].used)return kIOReturnBusy;
+        }
     }
-    uint8_t bytes[3]={(uint8_t)hz,(uint8_t)(hz>>8),(uint8_t)(hz>>16)};
-    IOUSBDevRequestTO q={0};q.bmRequestType=0x22;q.bRequest=0x01;
-    q.wValue=0x0100;q.wIndex=direction?0x01:0x81;q.wLength=3;q.pData=bytes;
-    q.noDataTimeout=q.completionTimeout=500;q.wLenDone=UINT32_MAX;
-    IOReturn status=(*c->dev)->DeviceRequestTO(c->dev,&q);
-    *actual=q.wLenDone;return status;
+    return set_rate_request(c->dev,direction?0x01:0x81,hz,actual);
 }
 const struct ftu_live_factory ftu_usb_factory={live_open,live_ops,live_close,live_configure_thread,live_set_rate};
 

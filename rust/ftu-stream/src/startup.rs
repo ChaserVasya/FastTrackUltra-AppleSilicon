@@ -86,6 +86,60 @@ impl Startup {
         s
     }
 }
+/// Linux initializes this fixed-format family to `fp->rate_max` during discovery:
+/// https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/sound/usb/quirks.c#L204-L206
+/// Ultra 8R's advertised 96 kHz maximum is fixed in the same permanent revision:
+/// https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/sound/usb/quirks-table.h#L1748-L1795
+pub const DISCOVERY_RATE: u32 = 96_000;
+
+/// Match Linux fixed-format discovery before allocating or activating streaming.
+/// Rust selects OUT then IN and retains failures in the existing startup report.
+pub unsafe fn prime(
+    ctx: *mut c_void,
+    ops: &PoolOps,
+    factory: Factory,
+    report: &Startup,
+    s: &mut Snapshot,
+    cancelled: impl Fn() -> bool,
+) -> Result<(), &'static str> {
+    for (stage, d) in [1usize, 0usize].into_iter().enumerate() {
+        if cancelled() {
+            s.header[4] = 3;
+            report.publish(s);
+            return Err("signal");
+        }
+        s.header[3] = 8 + stage as u64;
+        s.writes[d][0] = 1;
+        report.publish(s);
+        let mut actual = u32::MAX;
+        let status = (factory.set_rate)(ctx, d as u32, DISCOVERY_RATE, &mut actual);
+        s.writes[d] = [1, 1, status as i64 as u64, actual.into()];
+        if status != 0 || actual != 3 {
+            s.header[4] = 2;
+            report.publish(s);
+            return Err("rate_write_failed");
+        }
+        report.publish(s);
+    }
+    if cancelled() {
+        s.header[4] = 3;
+        report.publish(s);
+        return Err("signal");
+    }
+    s.header[3] = 10;
+    let mut primed = Rates::default();
+    (ops.base.rates)(ctx, &mut primed);
+    s.header[9] = 1;
+    s.rates[1] = first_failure::rates(primed);
+    if !primed.valid_at(DISCOVERY_RATE) {
+        s.header[4] = 2;
+        report.publish(s);
+        return Err("rate_readback_failed");
+    }
+    report.publish(s);
+    Ok(())
+}
+
 /// Only the live worker calls this, after both alternates have been validated.
 /// No write is repeated; cancellation between calls prevents further control IO.
 pub unsafe fn initialize(

@@ -87,6 +87,7 @@ struct Fake {
     data: [Vec<Vec<u8>>; 2],
     geometry: Transport,
     capture_constant: f32,
+    rate_hz: u32,
     drift_ppm: i64,
     wall: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
     packet_phase: u64,
@@ -119,6 +120,7 @@ impl Fake {
             transfers: std::array::from_fn(|_| vec![None; 4]),
             geometry: BASELINE,
             capture_constant: 0.,
+            rate_hz: 48000,
             drift_ppm: 0,
             wall: None,
             packet_phase: 0,
@@ -372,12 +374,20 @@ unsafe extern "C" fn config(
     *length = b.len();
     0
 }
-unsafe extern "C" fn rates(_: *mut c_void, out: *mut Rates) {
+unsafe extern "C" fn rates(ctx: *mut c_void, out: *mut Rates) {
+    let hz = fake(ctx).rate_hz;
     *out = Rates {
         status: [0; 2],
-        hz: [48000; 2],
+        hz: [hz; 2],
         actual: [3; 2],
-        raw: [0x80, 0xbb, 0, 0x80, 0xbb, 0],
+        raw: [
+            hz as u8,
+            (hz >> 8) as u8,
+            (hz >> 16) as u8,
+            hz as u8,
+            (hz >> 8) as u8,
+            (hz >> 16) as u8,
+        ],
     };
 }
 unsafe extern "C" fn prepare(ctx: *mut c_void, count: u32) -> i32 {
@@ -1018,9 +1028,10 @@ unsafe extern "C" fn live_fake_set_rate(
     actual: *mut u32,
 ) -> i32 {
     assert!(direction < 2);
-    assert_eq!(hz, 48000);
+    assert!(matches!(hz, 48000 | 96000));
     assert!(!fake(ctx).policy_active);
     assert!(fake(ctx).transfers.iter().flatten().all(Option::is_none));
+    fake(ctx).rate_hz = hz;
     *actual = 3;
     0
 }

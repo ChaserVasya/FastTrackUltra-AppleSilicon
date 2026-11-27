@@ -639,6 +639,56 @@ fn reason_code(reason: Option<&str>) -> u32 {
         _ => 99,
     }
 }
+unsafe fn prime_startup(
+    shared: &Shared,
+    session: &mut PoolSession,
+    ctx: *mut c_void,
+    config_status: i32,
+    config: &[u8],
+    length: usize,
+    info: &Info,
+    ops: &PoolOps,
+    factory: Factory,
+    startup: &mut crate::startup::Snapshot,
+) -> bool {
+    let valid = config_status == 0
+        && length <= config.len()
+        && ftu_protocol::validate_profile(&config[..length], false)
+        && ftu_protocol::validate_profile(&config[..length], true)
+        && info.callback_fault == 0
+        && info.timebase_numer != 0
+        && info.timebase_denom != 0;
+    if !valid {
+        startup.header[4] = 2;
+        shared.startup.publish(startup);
+        session.stop("setup_precondition");
+        shared.fault.store(3, SeqCst);
+        return false;
+    }
+    let error = match crate::startup::prime(ctx, ops, factory, &shared.startup, startup, || {
+        shared.stop.load(SeqCst)
+    }) {
+        Ok(()) => None,
+        Err(reason) if reason != "signal" => {
+            let mut current = Rates::default();
+            (ops.base.rates)(ctx, &mut current);
+            if current.valid() {
+                None
+            } else {
+                Some(reason)
+            }
+        }
+        Err(reason) => Some(reason),
+    };
+    if let Some(reason) = error {
+        session.stop(reason);
+        if reason != "signal" {
+            shared.fault.store(14, SeqCst);
+        }
+    }
+    error.is_none()
+}
+
 #[cfg(not(feature = "independent-4ms"))]
 unsafe fn worker(
     shared: Arc<Shared>,
@@ -695,20 +745,18 @@ unsafe fn worker(
         records: &mut records,
         recycle: true,
     };
-    if config_status != 0
-        || length > config.len()
-        || !ftu_protocol::validate_profile(&config[..length], false)
-        || !ftu_protocol::validate_profile(&config[..length], true)
-        || !rates.valid()
-        || info.callback_fault != 0
-        || info.timebase_numer == 0
-        || info.timebase_denom == 0
-    {
-        startup.header[4] = 2;
-        shared.startup.publish(&startup);
-        session.stop("setup_precondition");
-        shared.fault.store(3, SeqCst);
-    } else {
+    if prime_startup(
+        &shared,
+        &mut session,
+        ctx,
+        config_status,
+        &config,
+        length,
+        &info,
+        ops,
+        factory,
+        &mut startup,
+    ) {
         shared
             .worker_timing
             .configure_geometry(info.timebase_numer, info.timebase_denom, LIVE);

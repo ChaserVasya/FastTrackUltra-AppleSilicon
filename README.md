@@ -7,9 +7,12 @@ no SIP or startup-security changes.
 
 **Early development.** Desktop Ultra playback and recording have worked at
 48 kHz, including two ten-minute duplex tests and longer GarageBand playback,
-recording and transition checks. Monitoring latency is still high:
-about 78.5 ms round trip at 64-frame buffers, or 97.2 ms at 512 frames.
-Ultra 8R hardware and MIDI are not yet qualified.
+recording and transition checks. One Ultra 8R on an M1 Mac additionally passed
+two eight-second duplex silence runs and owner-confirmed REAPER playback and
+recording. That hardware result belongs to the initial native-open fix; the
+reviewed Rust-startup refactor is offline-tested only. Monitoring latency is
+still high: about 78.5 ms round trip at 64-frame buffers, or 97.2 ms at
+512 frames. MIDI is not yet qualified.
 See [current status](docs/STATUS.md) before relying on it for a session.
 
 ## Compatibility
@@ -17,9 +20,9 @@ See [current status](docs/STATUS.md) before relying on it for a session.
 | Requirement | Current scope |
 |---|---|
 | Mac | Apple Silicon (arm64); Intel builds are not supported |
-| macOS | Builds target 14 or later; hardware tested on 26.7.1 |
+| macOS | Builds target 14 or later; hardware checks on 26.7.1 (Ultra) and 26.6.2 (Ultra 8R) |
 | Fast Track Ultra | Outputs 1/2 heard cleanly; output 3 → input 4 loopback measured |
-| Ultra 8R | Recognized by the shared driver; hardware testing needed |
+| Ultra 8R | Initial fix on one M1 unit: two 8-second duplex runs plus REAPER playback/recording; reviewed refactor is offline-tested only |
 | Format | Eight inputs and outputs, 48 kHz only; other rates are roadmap work |
 
 ## Install
@@ -103,6 +106,12 @@ reported Spotify working. GarageBand recorded a physical input-4 return.
 Six loopback sessions used actual 64/128/192-frame buffers. These are short
 baseline results from the archived installed build, not qualification of every
 channel, device model, Mac or new build from this repository.
+
+The Ultra 8R check used a MacBook Air M1 running macOS 26.6.2 at 48 kHz with
+512-frame buffers. Two eight-second duplex silence runs completed without USB
+or CoreAudio errors, followed by owner-confirmed REAPER playback and recording.
+This covers one unit and does not qualify every channel, sleep/wake, hotplug,
+other Macs or long sessions.
 
 The 16 October [timing build](docs/TIMING-GEOMETRY.md) additionally passed physical
 loopback at actual 64–4096-frame buffers, clean left/right listening, and silent

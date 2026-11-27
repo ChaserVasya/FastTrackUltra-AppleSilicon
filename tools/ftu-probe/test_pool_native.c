@@ -122,13 +122,14 @@ static unsigned rate_requests;
 static UInt32 rate_actual;
 static IOReturn rate_status;
 static UInt16 rate_endpoint;
+static uint32_t rate_hz;
 static IOReturn fake_rate_request(void *self,IOUSBDevRequestTO *q)
 {
     assert(self);
     assert(q->bmRequestType==0x22 && q->bRequest==1 && q->wValue==0x100);
     assert(q->wIndex==rate_endpoint && q->wLength==3);
     assert(q->noDataTimeout==500 && q->completionTimeout==500);
-    const uint8_t expected[3]={0x80,0xbb,0};
+    const uint8_t expected[3]={(uint8_t)rate_hz,(uint8_t)(rate_hz>>8),(uint8_t)(rate_hz>>16)};
     assert(memcmp(q->pData,expected,3)==0);
     rate_requests++;
     q->wLenDone=rate_actual;
@@ -145,7 +146,7 @@ static void startup_rate_boundary(void)
     for(unsigned d=0;d<2;d++){
         c.ep[d].intf=&ip;c.ep[d].opened=true;c.ep[d].alt_attempted=true;c.ep[d].pipe=1;
     }
-    uint32_t actual=0;
+    uint32_t actual=0;rate_hz=48000;
     for(unsigned d=0;d<2;d++){
         rate_endpoint=d?0x01:0x81;
         rate_status=0;rate_actual=3;
@@ -155,7 +156,7 @@ static void startup_rate_boundary(void)
         assert(live_set_rate(&c,d,48000,&actual)==kIOReturnTimeout && actual==UINT32_MAX);
     }
     unsigned before=rate_requests;
-    assert(live_set_rate(&c,0,96000,&actual)==kIOReturnBadArgument && actual==UINT32_MAX);
+    assert(live_set_rate(&c,0,96000,&actual)==kIOReturnBusy && actual==UINT32_MAX);
     assert(live_set_rate(&c,2,48000,&actual)==kIOReturnBadArgument);
     assert(live_set_rate(&c,0,48000,NULL)==kIOReturnBadArgument);
     assert(live_set_rate(NULL,0,48000,&actual)==kIOReturnBadArgument);
@@ -178,6 +179,14 @@ static void startup_rate_boundary(void)
     assert(cleanup(&c)==0 && c.report.restored_mask==3 && c.report.open_mask==0);
     assert(restore_calls==2 && close_calls==2 && release_calls==2);
     assert(!c.ep[0].intf && !c.ep[1].intf);
+    struct native discovery={0};discovery.pool_mode=true;discovery.dev=&dp;pool_context=&discovery;
+    rate_hz=96000;rate_status=0;rate_actual=3;rate_endpoint=0x01;
+    assert(live_set_rate(&discovery,1,96000,&actual)==0 && actual==3);
+    rate_endpoint=0x81;
+    assert(live_set_rate(&discovery,0,96000,&actual)==0 && actual==3);
+    before=rate_requests;
+    assert(live_set_rate(&discovery,0,48000,&actual)==kIOReturnBadArgument);
+    assert(rate_requests==before);
     pool_context=NULL;
 }
 
