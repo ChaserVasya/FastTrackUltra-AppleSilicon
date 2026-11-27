@@ -499,6 +499,18 @@ int32_t ftu_usb_discover(struct ftu_usb_unit *unit)
     if(result!=FTU_USB_ONE)memset(unit,0,sizeof *unit);
     return result;
 }
+static IOReturn set_rate_request(IOUSBDeviceInterface500 **dev,uint16_t endpoint,uint32_t hz,uint32_t *actual)
+{
+    *actual=UINT32_MAX;
+    uint8_t bytes[3]={(uint8_t)hz,(uint8_t)(hz>>8),(uint8_t)(hz>>16)};
+    IOUSBDevRequestTO q={0};q.bmRequestType=0x22;q.bRequest=0x01;
+    q.wValue=0x0100;q.wIndex=endpoint;q.wLength=3;q.pData=bytes;
+    q.noDataTimeout=q.completionTimeout=500;
+    IOReturn status=(*dev)->DeviceRequestTO(dev,&q);
+    *actual=q.wLenDone;return status;
+}
+/* Linux initializes both advertised endpoints to the maximum rate while
+ * discovering this fixed-format family. Repeat that step before streaming. */
 /* registry!=0 pins the open to one USB enumeration: a replug at the same
  * location (new entry ID) is refused until the HAL detaches and rebinds. The
  * entry ID is checked on the retained service, before any user client exists. */
@@ -522,7 +534,12 @@ static void *live_open(uint32_t product,uint32_t location,uint64_t registry)
     (*plugin)->Release(plugin);if(h || !dev)return NULL;
     struct native *c=calloc(1,sizeof *c);
     if(!c){(*dev)->Release(dev);return NULL;}
-    c->dev=dev;c->pool_mode=true;pool_context=c;return c;
+    c->dev=dev;c->pool_mode=true;pool_context=c;
+    uint32_t actual=UINT32_MAX;
+    IOReturn init=set_rate_request(dev,0x01,96000,&actual);
+    if(!init && actual==3)init=set_rate_request(dev,0x81,96000,&actual);
+    if(init || actual!=3){pool_context=NULL;free(c);(*dev)->Release(dev);return NULL;}
+    return c;
 }
 static const struct ftu_pool_ops live_operations={FTU_POOL_ABI_VERSION,sizeof(struct ftu_pool_ops),pool_prepare,{config,rates,prepare,activate,bus_clock,buffer,submit,completion,pump,abort_pipe,cleanup,info},pool_submit,pool_completion,now_ticks,worker_sample,last_pump};
 static const struct ftu_pool_ops *live_ops(void *ctx){return ctx==pool_context?&live_operations:NULL;}
@@ -574,12 +591,7 @@ static int32_t live_set_rate(void *ctx,uint32_t direction,uint32_t hz,uint32_t *
         if(!e->opened || !e->intf || !e->alt_attempted || !e->pipe)return kIOReturnNotOpen;
         for(unsigned i=0;i<c->count;i++)if(e->blocks[i].used)return kIOReturnBusy;
     }
-    uint8_t bytes[3]={(uint8_t)hz,(uint8_t)(hz>>8),(uint8_t)(hz>>16)};
-    IOUSBDevRequestTO q={0};q.bmRequestType=0x22;q.bRequest=0x01;
-    q.wValue=0x0100;q.wIndex=direction?0x01:0x81;q.wLength=3;q.pData=bytes;
-    q.noDataTimeout=q.completionTimeout=500;q.wLenDone=UINT32_MAX;
-    IOReturn status=(*c->dev)->DeviceRequestTO(c->dev,&q);
-    *actual=q.wLenDone;return status;
+    return set_rate_request(c->dev,direction?0x01:0x81,hz,actual);
 }
 const struct ftu_live_factory ftu_usb_factory={live_open,live_ops,live_close,live_configure_thread,live_set_rate};
 

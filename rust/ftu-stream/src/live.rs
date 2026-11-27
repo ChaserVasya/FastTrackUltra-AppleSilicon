@@ -699,7 +699,7 @@ unsafe fn worker(
         || length > config.len()
         || !ftu_protocol::validate_profile(&config[..length], false)
         || !ftu_protocol::validate_profile(&config[..length], true)
-        || !rates.valid()
+        || !(rates.valid() || rates.valid_at(96_000))
         || info.callback_fault != 0
         || info.timebase_numer == 0
         || info.timebase_denom == 0

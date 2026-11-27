@@ -1,5 +1,5 @@
 //! C ABI for same-thread OS calls. See shared/ftu_native.h for ownership.
-use crate::scheduler::ENTRIES;
+use crate::{geometry::RATE, scheduler::ENTRIES};
 use std::ffi::c_void;
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug)]
@@ -36,8 +36,11 @@ pub struct Rates {
     pub raw: [u8; 6],
 }
 impl Rates {
+    pub fn valid_at(&self, hz: u32) -> bool {
+        (0..2).all(|i| self.status[i] == 0 && self.actual[i] == 3 && self.hz[i] == hz)
+    }
     pub fn valid(&self) -> bool {
-        (0..2).all(|i| self.status[i] == 0 && self.actual[i] == 3 && self.hz[i] == 48000)
+        self.valid_at(RATE)
     }
     pub fn json(&self) -> String {
         format!(
