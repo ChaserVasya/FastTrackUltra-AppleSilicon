@@ -1,5 +1,16 @@
 # Current status
 
+**3 December: startup priming order restored; Ultra 8R playback works again.**
+The refactored `dev-0416cc58b109440d` order read the configuration and endpoint
+rates before 96 kHz priming. In the installed release the first IN request then
+failed with `kIOReturnOverrun` and REAPER played nothing. Both workers now prime
+immediately after USB open, before any other device read, as the initial
+hardware-checked build did. The startup report's "before" rate bank is therefore
+read after priming. `dev-3015eb4e7081afa8` passed the Rust/C, HAL, installation,
+app and fixture checks, an eight-second silent hardware run with clean teardown,
+and owner-confirmed REAPER use. Loopback Python analysis was not run (no NumPy).
+Later builds changing only tests and documentation have not been run on hardware.
+
 **27–28 November: an initial Ultra 8R fix passed hardware checks; the reviewed
 refactor still needs a hardware check.** On a MacBook Air M1 running macOS
 26.6.2, the initial `dev-4129455463d8cbfe` implementation primed both endpoints

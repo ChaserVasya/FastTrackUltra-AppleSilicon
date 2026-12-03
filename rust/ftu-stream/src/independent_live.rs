@@ -921,6 +921,7 @@ pub(super) unsafe fn worker(
     let mut startup = crate::startup::Snapshot::new(epoch);
     startup.header[3] = 1;
     shared.startup.publish(&startup);
+    let primed = prime_startup(&shared, &mut session, ctx, ops, factory, &mut startup);
     let config_status = (ops.base.config)(ctx, config.as_mut_ptr(), config.len(), &mut length);
     (ops.base.info)(ctx, &mut info);
     (ops.base.rates)(ctx, &mut rates);
@@ -929,18 +930,17 @@ pub(super) unsafe fn worker(
     startup.before(rates);
     shared.startup.publish(&startup);
 
-    if prime_startup(
-        &shared,
-        &mut session,
-        ctx,
-        config_status,
-        &config,
-        length,
-        &info,
-        ops,
-        factory,
-        &mut startup,
-    ) {
+    if primed
+        && validate_startup(
+            &shared,
+            &mut session,
+            config_status,
+            &config,
+            length,
+            &info,
+            &mut startup,
+        )
+    {
         shared
             .worker_timing
             .configure_geometry(info.timebase_numer, info.timebase_denom, LIVE);

@@ -37,25 +37,27 @@ unsafe extern "C" fn get_rates(p: *mut c_void, out: *mut Rates) {
         c.events.push("post-get");
         return;
     }
-    if c.prime_writes == 0 && c.writes == 0 {
-        c.events.push("before-get");
-        if c.case == 1 {
-            (*out).hz[0] = 44100;
-        }
+    c.events.push("verify-get");
+    c.verified = true;
+    if c.writes == 0 {
+        (*out).hz = [96000; 2];
     } else {
-        c.events.push("verify-get");
-        c.verified = true;
-        if c.writes == 0 {
-            (*out).hz = [96000; 2];
-        } else {
-            match c.case {
-                8 | 9 => (*out).hz[(c.case - 8) as usize] = 96000,
-                10 | 11 => (*out).status[(c.case - 10) as usize] = -55,
-                12 | 13 => (*out).actual[(c.case - 12) as usize] = 2,
-                _ => {}
-            }
+        match c.case {
+            8 | 9 => (*out).hz[(c.case - 8) as usize] = 96000,
+            10 | 11 => (*out).status[(c.case - 10) as usize] = -55,
+            12 | 13 => (*out).actual[(c.case - 12) as usize] = 2,
+            _ => {}
         }
     }
+}
+unsafe extern "C" fn config_start(
+    p: *mut c_void,
+    bytes: *mut u8,
+    capacity: usize,
+    length: *mut usize,
+) -> i32 {
+    context(p).events.push("config");
+    config(p, bytes, capacity, length)
 }
 unsafe extern "C" fn prepare_start(p: *mut c_void, n: u32) -> i32 {
     context(p).events.push("prepare");
@@ -76,6 +78,8 @@ unsafe extern "C" fn activate_start(p: *mut c_void) -> i32 {
 unsafe extern "C" fn set_rate(p: *mut c_void, d: u32, hz: u32, actual: *mut u32) -> i32 {
     let c = context(p);
     if hz == 96000 {
+        assert!(!c.events.contains(&"config"));
+        assert!(!c.events.contains(&"verify-get"));
         assert!(!c.events.contains(&"activate"));
         assert_eq!(d, if c.prime_writes == 0 { 1 } else { 0 });
         c.events.push(if d == 0 { "prime-in" } else { "prime-out" });
@@ -138,6 +142,7 @@ unsafe extern "C" fn prepare_start_geometry(
 const START_OPS: PoolOps = PoolOps {
     prepare_geometry: prepare_start_geometry,
     base: Ops {
+        config: config_start,
         rates: get_rates,
         prepare: prepare_start,
         activate: activate_start,
@@ -163,7 +168,8 @@ fn initializer_failure_never_admits_audio_and_retains_report_after_cleanup() {
     // This fixture is a legacy Fake, not a native USB context. Independent
     // route attach/dispatch is covered by the linked native fixture instead.
     let first = 2 * u32::from(cfg!(feature = "independent-4ms"));
-    for case in first..16 {
+    // Case one is unused; other numbers select the injected failure.
+    for case in (first..16).filter(|&case| case != 1) {
         unsafe {
             let h = ftu_live_create(&FACTORY, 0x2080, case);
             assert_ne!(ftu_live_start(h, 1), 0, "case {case}");
@@ -179,7 +185,13 @@ fn initializer_failure_never_admits_audio_and_retains_report_after_cleanup() {
             assert_eq!(&s.header[..3], &[1, 1, 1]);
             let e = CLOSED.lock().unwrap().clone();
             assert_eq!(&e[e.len() - 3..], &["cleanup", "post-get", "close"]);
-            let mut expected = vec!["before-get", "prime-out", "prime-in", "verify-get"];
+            let mut expected = vec![
+                "prime-out",
+                "prime-in",
+                "verify-get",
+                "config",
+                "verify-get",
+            ];
             expected.push("prepare");
             if case != 2 {
                 expected.push("activate");
@@ -193,7 +205,7 @@ fn initializer_failure_never_admits_audio_and_retains_report_after_cleanup() {
                     }
                 }
             }
-            if case <= 1 {
+            if case == 0 {
                 expected.extend(["policy", "restore-policy"]);
                 assert_eq!(s.header[4], 1);
                 assert_eq!(status.reason, 4); // Policy failure after successful initializer.

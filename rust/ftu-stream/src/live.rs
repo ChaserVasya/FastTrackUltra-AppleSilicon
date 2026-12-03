@@ -639,16 +639,13 @@ fn reason_code(reason: Option<&str>) -> u32 {
         _ => 99,
     }
 }
-unsafe fn prime_startup(
+fn validate_startup(
     shared: &Shared,
     session: &mut PoolSession,
-    ctx: *mut c_void,
     config_status: i32,
     config: &[u8],
     length: usize,
     info: &Info,
-    ops: &PoolOps,
-    factory: Factory,
     startup: &mut crate::startup::Snapshot,
 ) -> bool {
     let valid = config_status == 0
@@ -663,8 +660,17 @@ unsafe fn prime_startup(
         shared.startup.publish(startup);
         session.stop("setup_precondition");
         shared.fault.store(3, SeqCst);
-        return false;
     }
+    valid
+}
+unsafe fn prime_startup(
+    shared: &Shared,
+    session: &mut PoolSession,
+    ctx: *mut c_void,
+    ops: &PoolOps,
+    factory: Factory,
+    startup: &mut crate::startup::Snapshot,
+) -> bool {
     let error = match crate::startup::prime(ctx, ops, factory, &shared.startup, startup, || {
         shared.stop.load(SeqCst)
     }) {
@@ -733,6 +739,7 @@ unsafe fn worker(
     let mut startup = crate::startup::Snapshot::new(epoch);
     startup.header[3] = 1;
     shared.startup.publish(&startup);
+    let primed = prime_startup(&shared, &mut session, ctx, ops, factory, &mut startup);
     let config_status = (ops.base.config)(ctx, config.as_mut_ptr(), config.len(), &mut length);
     (ops.base.info)(ctx, &mut info);
     (ops.base.rates)(ctx, &mut rates);
@@ -745,18 +752,17 @@ unsafe fn worker(
         records: &mut records,
         recycle: true,
     };
-    if prime_startup(
-        &shared,
-        &mut session,
-        ctx,
-        config_status,
-        &config,
-        length,
-        &info,
-        ops,
-        factory,
-        &mut startup,
-    ) {
+    if primed
+        && validate_startup(
+            &shared,
+            &mut session,
+            config_status,
+            &config,
+            length,
+            &info,
+            &mut startup,
+        )
+    {
         shared
             .worker_timing
             .configure_geometry(info.timebase_numer, info.timebase_denom, LIVE);
