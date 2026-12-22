@@ -123,14 +123,25 @@ static UInt32 rate_actual;
 static IOReturn rate_status;
 static UInt16 rate_endpoint;
 static uint32_t rate_hz;
+static bool open_rate_sequence;
+static IOReturn open_rate_status[2];
+static UInt32 open_rate_actual[2];
+static unsigned device_release_calls;
+static ULONG fake_release_device(void *self) {(void)self;device_release_calls++;return 0;}
 static IOReturn fake_rate_request(void *self,IOUSBDevRequestTO *q)
 {
     assert(self);
     assert(q->bmRequestType==0x22 && q->bRequest==1 && q->wValue==0x100);
-    assert(q->wIndex==rate_endpoint && q->wLength==3);
     assert(q->noDataTimeout==500 && q->completionTimeout==500);
     const uint8_t expected[3]={(uint8_t)rate_hz,(uint8_t)(rate_hz>>8),(uint8_t)(rate_hz>>16)};
     assert(memcmp(q->pData,expected,3)==0);
+    if(open_rate_sequence){
+        unsigned request=rate_requests++;
+        assert(request<2 && q->wIndex==(request?0x81:0x01) && q->wLength==3);
+        q->wLenDone=open_rate_actual[request];
+        return open_rate_status[request];
+    }
+    assert(q->wIndex==rate_endpoint && q->wLength==3);
     rate_requests++;
     q->wLenDone=rate_actual;
     return rate_status;
@@ -156,7 +167,7 @@ static void startup_rate_boundary(void)
         assert(live_set_rate(&c,d,48000,&actual)==kIOReturnTimeout && actual==UINT32_MAX);
     }
     unsigned before=rate_requests;
-    assert(live_set_rate(&c,0,96000,&actual)==kIOReturnBusy && actual==UINT32_MAX);
+    assert(live_set_rate(&c,0,96000,&actual)==kIOReturnBadArgument && actual==UINT32_MAX);
     assert(live_set_rate(&c,2,48000,&actual)==kIOReturnBadArgument);
     assert(live_set_rate(&c,0,48000,NULL)==kIOReturnBadArgument);
     assert(live_set_rate(NULL,0,48000,&actual)==kIOReturnBadArgument);
@@ -179,17 +190,36 @@ static void startup_rate_boundary(void)
     assert(cleanup(&c)==0 && c.report.restored_mask==3 && c.report.open_mask==0);
     assert(restore_calls==2 && close_calls==2 && release_calls==2);
     assert(!c.ep[0].intf && !c.ep[1].intf);
-    struct native discovery={0};discovery.pool_mode=true;discovery.dev=&dp;pool_context=&discovery;
-    rate_hz=96000;rate_status=0;rate_actual=3;rate_endpoint=0x01;
-    assert(live_set_rate(&discovery,1,96000,&actual)==0 && actual==3);
-    rate_endpoint=0x81;
-    assert(live_set_rate(&discovery,0,96000,&actual)==0 && actual==3);
-    before=rate_requests;
-    assert(live_set_rate(&discovery,0,48000,&actual)==kIOReturnBadArgument);
-    assert(rate_requests==before);
     pool_context=NULL;
 }
 
+static void native_open_primes_before_return(void)
+{
+    IOUSBDeviceInterface500 dev={0};dev.DeviceRequestTO=fake_rate_request;dev.Release=fake_release_device;
+    IOUSBDeviceInterface500 *dp=&dev;
+    open_rate_sequence=true;rate_hz=96000;device_release_calls=0;
+    const struct {IOReturn status[2];UInt32 actual[2];unsigned requests;} cases[]={
+        {{0,0},{3,3},2},
+        {{kIOReturnTimeout,0},{UINT32_MAX,3},1},
+        {{0,0},{2,3},1},
+        {{0,kIOReturnTimeout},{3,UINT32_MAX},2},
+        {{0,0},{3,2},2},
+    };
+    for(unsigned i=0;i<sizeof cases/sizeof cases[0];i++){
+        rate_requests=0;
+        for(unsigned d=0;d<2;d++){open_rate_status[d]=cases[i].status[d];open_rate_actual[d]=cases[i].actual[d];}
+        void *opened=live_adopt_device(&dp);
+        assert(rate_requests==cases[i].requests);
+        if(i){
+            assert(!opened && !pool_context && device_release_calls==i+1);
+        }else{
+            assert(opened && pool_context==opened && device_release_calls==0);
+            assert(live_close(opened)==0 && !pool_context && device_release_calls==1);
+        }
+    }
+    assert(device_release_calls==5);
+    open_rate_sequence=false;
+}
 
 /* Exact allocator extents under ASan catch a stale 64-entry stride even when
  * the public completion keeps a 64-entry capacity for ABI stability. */
@@ -302,6 +332,7 @@ int main(void)
     free(c.ep[0].data);free(c.ep[0].frames);
     pool_context=NULL;free(c.ep[1].data);free(c.ep[1].frames);
     startup_rate_boundary();
+    native_open_primes_before_return();
     three_slot_native_boundary();
     callback_pump_link();
     puts("native reusable callback identity: passed");return 0;

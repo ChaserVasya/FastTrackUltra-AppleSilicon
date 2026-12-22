@@ -157,6 +157,9 @@ void ftu_live_recovery(struct ftu_live *, struct ftu_recovery_snapshot *);
 int32_t ftu_live_recover(struct ftu_live *, uint64_t binding);
 
 /* phase: 0 idle, 1 starting, 2 running, 3 stopping, 4 fault, 5 quarantined.
+ * A new client's initial start reopens once only after a finished, cleanly
+ * drained first-IN overrun with no audio or output and successful close. The
+ * original ftuF evidence is retained. All other startup faults return as before.
  * Quarantine forbids restart and retains uncertain native resources in-process.
  * Startup/stop are control-thread calls; IO/timestamp calls are bounded, with
  * no mutex, allocation, filesystem access or USB call. Samples: interleaved f32. */

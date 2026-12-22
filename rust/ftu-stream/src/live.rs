@@ -34,6 +34,7 @@ const STOPPING: u32 = 3;
 const FAULT: u32 = 4;
 const QUARANTINED: u32 = 5;
 const EPOCH_FRAMES: u64 = 1 << 40;
+const USB_OVERRUN: i32 = 0xe00002e8u32 as i32;
 const _: () = assert!(BLOCK_BYTES == ENTRIES * 312 && ENTRIES.is_multiple_of(8));
 #[repr(C)]
 pub struct ThreadSchedule {
@@ -646,12 +647,14 @@ fn validate_startup(
     config: &[u8],
     length: usize,
     info: &Info,
+    rates: &Rates,
     startup: &mut crate::startup::Snapshot,
 ) -> bool {
     let valid = config_status == 0
         && length <= config.len()
         && ftu_protocol::validate_profile(&config[..length], false)
         && ftu_protocol::validate_profile(&config[..length], true)
+        && (rates.valid() || rates.valid_at(crate::startup::DISCOVERY_RATE))
         && info.callback_fault == 0
         && info.timebase_numer != 0
         && info.timebase_denom != 0;
@@ -663,38 +666,6 @@ fn validate_startup(
     }
     valid
 }
-unsafe fn prime_startup(
-    shared: &Shared,
-    session: &mut PoolSession,
-    ctx: *mut c_void,
-    ops: &PoolOps,
-    factory: Factory,
-    startup: &mut crate::startup::Snapshot,
-) -> bool {
-    let error = match crate::startup::prime(ctx, ops, factory, &shared.startup, startup, || {
-        shared.stop.load(SeqCst)
-    }) {
-        Ok(()) => None,
-        Err(reason) if reason != "signal" => {
-            let mut current = Rates::default();
-            (ops.base.rates)(ctx, &mut current);
-            if current.valid() {
-                None
-            } else {
-                Some(reason)
-            }
-        }
-        Err(reason) => Some(reason),
-    };
-    if let Some(reason) = error {
-        session.stop(reason);
-        if reason != "signal" {
-            shared.fault.store(14, SeqCst);
-        }
-    }
-    error.is_none()
-}
-
 #[cfg(not(feature = "independent-4ms"))]
 unsafe fn worker(
     shared: Arc<Shared>,
@@ -739,7 +710,6 @@ unsafe fn worker(
     let mut startup = crate::startup::Snapshot::new(epoch);
     startup.header[3] = 1;
     shared.startup.publish(&startup);
-    let primed = prime_startup(&shared, &mut session, ctx, ops, factory, &mut startup);
     let config_status = (ops.base.config)(ctx, config.as_mut_ptr(), config.len(), &mut length);
     (ops.base.info)(ctx, &mut info);
     (ops.base.rates)(ctx, &mut rates);
@@ -752,17 +722,16 @@ unsafe fn worker(
         records: &mut records,
         recycle: true,
     };
-    if primed
-        && validate_startup(
-            &shared,
-            &mut session,
-            config_status,
-            &config,
-            length,
-            &info,
-            &mut startup,
-        )
-    {
+    if validate_startup(
+        &shared,
+        &mut session,
+        config_status,
+        &config,
+        length,
+        &info,
+        &rates,
+        &mut startup,
+    ) {
         shared
             .worker_timing
             .configure_geometry(info.timebase_numer, info.timebase_denom, LIVE);
@@ -1079,7 +1048,7 @@ unsafe fn start_session(handle: *mut Live, client: u32, binding: Option<u64>) ->
     if c.slots_full() {
         return -2;
     }
-    let rc = launch(h, &mut c).status;
+    let rc = launch_initial(h, &mut c).status;
     // A client-initiated session restores the consecutive recovery budget.
     c.recovery.fresh_start(rc == 0, s.uptime_ms());
     if rc == 0 {
@@ -1098,6 +1067,55 @@ impl LaunchOutcome {
             status,
             start_wait_expired: false,
         }
+    }
+}
+fn startup_overrun_record(f: &crate::first_failure::Snapshot, epoch: u64) -> bool {
+    f.header[1] == 1
+        && f.header[2] == 1
+        && f.header[3] == epoch
+        && f.header[4] == 23
+        && f.header[5] == 0
+        && f.header[6] == 0
+        && f.header[14] as i64 == i64::from(USB_OVERRUN)
+        && f.header[15] == 1
+        && f.header[17] == 1
+        && f.header[18] == 0
+        && f.header[19] == 0
+        && f.header[20] == 1
+        && f.header[21] == 1
+        && f.header[22] == 0
+        && f.header[23] == 1
+        && f.header[24] > 0
+        && f.header[25] == 0
+        && f.header[26] == f.header[24]
+        && f.header[27] == 0
+        && f.header[28] == 0
+        && f.header[29] == 0
+        && f.header[30] == 1
+}
+fn startup_overrun_retryable(s: &Shared, c: &Control, first: &LaunchOutcome) -> bool {
+    first.status == -5
+        && !first.start_wait_expired
+        && c.clients.is_empty()
+        && c.worker.is_none()
+        && s.calls.load(SeqCst) == 0
+        && s.phase.load(SeqCst) == FAULT
+        && s.fault.load(SeqCst) == 6
+        && s.reason.load(SeqCst) == 23
+        && s.captured.load(SeqCst) == 0
+        && s.prepared.load(SeqCst) == 0
+        && s.cleanup.load(SeqCst) == 0
+        && s.pending.iter().all(|n| n.load(SeqCst) == 0)
+        && startup_overrun_record(&s.first_failure.snapshot(), s.epoch.load(SeqCst))
+}
+/// A fresh client gets one retry only for the observed cold-start IN overrun.
+/// The failed worker and all native ownership must have retired before reopening.
+fn launch_initial(h: &Live, c: &mut Control) -> LaunchOutcome {
+    let first = launch(h, c);
+    if startup_overrun_retryable(&h.shared, c, &first) {
+        launch(h, c)
+    } else {
+        first
     }
 }
 /// Open a fresh epoch on the current binding: join the previous worker and
@@ -1669,6 +1687,53 @@ mod tests {
             close: unused_close,
             configure_thread: unused_schedule,
             set_rate: unused_rate,
+        }
+    }
+
+    #[test]
+    fn startup_retry_requires_exact_clean_first_in_overrun() {
+        let mut f = crate::first_failure::Snapshot::default();
+        f.header[2] = 1;
+        f.header[3] = 7;
+        f.header[4] = 23;
+        f.header[14] = USB_OVERRUN as i64 as u64;
+        f.header[15] = 1;
+        f.header[17] = 1;
+        f.header[20] = 1;
+        f.header[21] = 1;
+        f.header[23] = 1;
+        f.header[24] = 4;
+        f.header[26] = 4;
+        f.header[30] = 1;
+        assert!(startup_overrun_record(&f, 7));
+        assert!(!startup_overrun_record(&f, 8));
+        for (index, value) in [
+            (1, 0),
+            (2, 0),
+            (3, 8),
+            (4, 22),
+            (5, 1),
+            (6, 1),
+            (14, 0),
+            (15, 0),
+            (17, 0),
+            (18, 1),
+            (19, 1),
+            (20, 0),
+            (21, 0),
+            (22, 1),
+            (23, 0),
+            (24, 0),
+            (25, 1),
+            (26, 3),
+            (27, 1),
+            (28, 1),
+            (29, 1),
+            (30, 0),
+        ] {
+            let mut refused = f.clone();
+            refused.header[index] = value;
+            assert!(!startup_overrun_record(&refused, 7), "header {index}");
         }
     }
 

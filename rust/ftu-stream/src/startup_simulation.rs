@@ -11,7 +11,6 @@ struct Context {
     pool: Fake,
     case: u32,
     events: Vec<&'static str>,
-    prime_writes: u32,
     writes: u32,
     verified: bool,
 }
@@ -23,8 +22,8 @@ unsafe extern "C" fn open(_: u32, case: u32, _: u64) -> *mut c_void {
     Box::into_raw(Box::new(Context {
         pool: Fake::new(0, std::ptr::null_mut(), 16),
         case,
-        events: vec![],
-        prime_writes: 0,
+        // Native open has already primed OUT then IN before Rust starts.
+        events: vec!["prime-out", "prime-in"],
         writes: 0,
         verified: false,
     }))
@@ -41,6 +40,9 @@ unsafe extern "C" fn get_rates(p: *mut c_void, out: *mut Rates) {
     c.verified = true;
     if c.writes == 0 {
         (*out).hz = [96000; 2];
+        if c.case == 1 {
+            (*out).hz[0] = 44100;
+        }
     } else {
         match c.case {
             8 | 9 => (*out).hz[(c.case - 8) as usize] = 96000,
@@ -77,16 +79,6 @@ unsafe extern "C" fn activate_start(p: *mut c_void) -> i32 {
 }
 unsafe extern "C" fn set_rate(p: *mut c_void, d: u32, hz: u32, actual: *mut u32) -> i32 {
     let c = context(p);
-    if hz == 96000 {
-        assert!(!c.events.contains(&"config"));
-        assert!(!c.events.contains(&"verify-get"));
-        assert!(!c.events.contains(&"activate"));
-        assert_eq!(d, if c.prime_writes == 0 { 1 } else { 0 });
-        c.events.push(if d == 0 { "prime-in" } else { "prime-out" });
-        c.prime_writes += 1;
-        *actual = 3;
-        return 0;
-    }
     assert_eq!(hz, 48000);
     assert_eq!(d, c.writes); // IN, then OUT; never repeated.
     assert!(c.events.contains(&"activate"));
@@ -167,9 +159,8 @@ fn initializer_failure_never_admits_audio_and_retains_report_after_cleanup() {
     // Case zero reaches the native attach after successful rate verification.
     // This fixture is a legacy Fake, not a native USB context. Independent
     // route attach/dispatch is covered by the linked native fixture instead.
-    let first = 2 * u32::from(cfg!(feature = "independent-4ms"));
-    // Case one is unused; other numbers select the injected failure.
-    for case in (first..16).filter(|&case| case != 1) {
+    let first = u32::from(cfg!(feature = "independent-4ms"));
+    for case in first..16 {
         unsafe {
             let h = ftu_live_create(&FACTORY, 0x2080, case);
             assert_ne!(ftu_live_start(h, 1), 0, "case {case}");
@@ -185,18 +176,14 @@ fn initializer_failure_never_admits_audio_and_retains_report_after_cleanup() {
             assert_eq!(&s.header[..3], &[1, 1, 1]);
             let e = CLOSED.lock().unwrap().clone();
             assert_eq!(&e[e.len() - 3..], &["cleanup", "post-get", "close"]);
-            let mut expected = vec![
-                "prime-out",
-                "prime-in",
-                "verify-get",
-                "config",
-                "verify-get",
-            ];
-            expected.push("prepare");
-            if case != 2 {
+            let mut expected = vec!["prime-out", "prime-in", "config", "verify-get"];
+            if case != 1 {
+                expected.push("prepare");
+            }
+            if case != 1 && case != 2 {
                 expected.push("activate");
             }
-            if ![2, 3].contains(&case) {
+            if ![1, 2, 3].contains(&case) {
                 expected.push("set-in");
                 if ![4, 6, 14].contains(&case) {
                     expected.push("set-out");
@@ -214,6 +201,7 @@ fn initializer_failure_never_admits_audio_and_retains_report_after_cleanup() {
                 assert_eq!(
                     status.reason,
                     match case {
+                        1 => 1,
                         2 => 2,
                         3 => 3,
                         8..=13 => 39,
@@ -223,6 +211,7 @@ fn initializer_failure_never_admits_audio_and_retains_report_after_cleanup() {
                 assert_eq!(
                     status.fault,
                     match case {
+                        1 => 3,
                         2 => 4,
                         3 => 5,
                         _ => 14,
@@ -248,9 +237,9 @@ fn initializer_failure_never_admits_audio_and_retains_report_after_cleanup() {
                     assert_eq!(s.writes[d][2] as i64, if case >= 14 { -66 } else { -44 });
                 }
                 if d == 0 {
-                    assert_eq!(s.writes[1], [1, 1, 0, 3]);
+                    assert_eq!(s.writes[1], [0; 4]);
                 }
-                assert_eq!(s.header[9], 1);
+                assert_eq!(s.header[9], 0);
             }
             assert_eq!(ftu_live_destroy(h), 0);
         }

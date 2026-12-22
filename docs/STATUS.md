@@ -1,5 +1,36 @@
 # Current status
 
+**22 December: bounded first-IN retry candidate is ready for owner testing.**
+Hardware testing rejected the open-time-only hypothesis: `dev-6756d0a546e22080`
+failed the first post-enumeration start with the same IN81 babble/overrun and no
+audio, then completed a two-second silent retry with no callback gaps. Candidate
+`dev-73068c47e41aaa59` therefore reopens once inside a new client's initial Start
+only for that exact finished record: matching epoch, first IN sequence, USB
+overrun, no captured/prepared audio or OUT submissions, all IN requests complete,
+zero pending debt, and successful drain/cleanup/close. A second failure returns
+an error after two opens; other startup and runtime faults keep their existing
+policy, and the original first-failure evidence remains available. Targeted
+retry/refusal tests, the full Rust/C suite, baseline and independent HAL checks,
+56 linked independent cases, installation, app and fixture checks pass. The
+candidate is installed with the card disconnected; fresh-connection REAPER
+playback is pending.
+
+**22 December: open-time priming restoration is ready for an Ultra 8R hardware test.**
+The installed `dev-91b1588f20c65152` again failed REAPER's first start after USB
+enumeration: both 96 kHz priming writes and the 48 kHz streaming writes succeeded,
+then the first IN request returned `0xe00002e8` babble/overrun with no audio
+callbacks. Cleanup completed and two subsequent two-second silent starts passed
+without callback gaps. Comparison with the hardware-checked `first-try-tested`
+branch found that the refactor had moved discovery priming out of native open.
+Candidate `dev-6756d0a546e22080` restores the original immediate OUT→IN 96 kHz
+open sequence exactly once, retains the unknown-length request sentinel, and lets
+both workers validate the resulting 96 kHz state or an already selected 48 kHz
+state. The native-open regression covers request order, failed/short writes and
+cleanup. The Rust/C suites, baseline and independent HAL sanitizers, installation,
+app, fixture, linked independent and native sanitizer checks pass. The candidate
+is installed with the interface disconnected; fresh-connection REAPER playback
+remains the owner's hardware check.
+
 **3 December: startup priming order restored; Ultra 8R playback works again.**
 The refactored `dev-0416cc58b109440d` order read the configuration and endpoint
 rates before 96 kHz priming. In the installed release the first IN request then

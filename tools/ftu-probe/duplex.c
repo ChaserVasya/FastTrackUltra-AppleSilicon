@@ -1,5 +1,5 @@
 /* macOS mechanics only. Scheduling, PCM, feedback and stop/drain policy live
- * in rust/ftu-stream. Live startup permits bounded 96 kHz discovery SETs and
+ * in rust/ftu-stream. Live open primes both endpoints at 96 kHz before bounded
  * 48 kHz streaming SETs; standalone probes remain GET-only. No mixer writes. */
 #include "duplex.h"
 #include "../../shared/ftu_native.h"
@@ -509,6 +509,19 @@ static IOReturn set_rate_request(IOUSBDeviceInterface500 **dev,uint16_t endpoint
     IOReturn status=(*dev)->DeviceRequestTO(dev,&q);
     *actual=q.wLenDone;return status;
 }
+/* Linux initializes both advertised endpoints to the maximum rate while
+ * discovering this fixed-format family. Repeat that step before streaming. */
+static void *live_adopt_device(IOUSBDeviceInterface500 **dev)
+{
+    struct native *c=calloc(1,sizeof *c);
+    if(!c){(*dev)->Release(dev);return NULL;}
+    c->dev=dev;c->pool_mode=true;pool_context=c;
+    uint32_t actual=UINT32_MAX;
+    IOReturn init=set_rate_request(dev,0x01,96000,&actual);
+    if(!init && actual==3)init=set_rate_request(dev,0x81,96000,&actual);
+    if(init || actual!=3){pool_context=NULL;free(c);(*dev)->Release(dev);return NULL;}
+    return c;
+}
 /* registry!=0 pins the open to one USB enumeration: a replug at the same
  * location (new entry ID) is refused until the HAL detaches and rebinds. The
  * entry ID is checked on the retained service, before any user client exists. */
@@ -530,9 +543,7 @@ static void *live_open(uint32_t product,uint32_t location,uint64_t registry)
     IOUSBDeviceInterface500 **dev=NULL;
     HRESULT h=(*plugin)->QueryInterface(plugin,CFUUIDGetUUIDBytes(kIOUSBDeviceInterfaceID500),(LPVOID *)&dev);
     (*plugin)->Release(plugin);if(h || !dev)return NULL;
-    struct native *c=calloc(1,sizeof *c);
-    if(!c){(*dev)->Release(dev);return NULL;}
-    c->dev=dev;c->pool_mode=true;pool_context=c;return c;
+    return live_adopt_device(dev);
 }
 static const struct ftu_pool_ops live_operations={FTU_POOL_ABI_VERSION,sizeof(struct ftu_pool_ops),pool_prepare,{config,rates,prepare,activate,bus_clock,buffer,submit,completion,pump,abort_pipe,cleanup,info},pool_submit,pool_completion,now_ticks,worker_sample,last_pump};
 static const struct ftu_pool_ops *live_ops(void *ctx){return ctx==pool_context?&live_operations:NULL;}
@@ -569,26 +580,20 @@ static int32_t live_configure_thread(void *ctx,const struct ftu_thread_schedule 
     mach_port_deallocate(mach_task_self(),thread);return result;
 }
 /* Worker-only mechanism; Rust selects order and gates admission on readback.
- * Reject arbitrary rates, streaming SETs on inactive interfaces and used slots. */
+ * Never accept an arbitrary rate, inactive interface or an outstanding transfer. */
 static int32_t live_set_rate(void *ctx,uint32_t direction,uint32_t hz,uint32_t *actual)
 {
     if(actual)*actual=UINT32_MAX;
     struct native *c=ctx;
-    if(!c || c!=pool_context || !actual || direction>1 || (hz!=48000 && hz!=96000) || !c->dev)
+    if(!c || c!=pool_context || !actual || direction>1 || hz!=48000 || !c->dev || !c->count)
         return kIOReturnBadArgument;
 #ifdef FTU_INDEPENDENT
     if(c->route_attached)return kIOReturnNotPermitted;
 #endif
-    if(hz==96000){
-        if(c->count || c->entries)return kIOReturnBusy;
-        for(unsigned d=0;d<2;d++)if(c->ep[d].opened || c->ep[d].intf || c->ep[d].alt_attempted)return kIOReturnBusy;
-    }else{
-        if(!c->count)return kIOReturnBadArgument;
-        for(unsigned d=0;d<2;d++){
-            struct endpoint *e=&c->ep[d];
-            if(!e->opened || !e->intf || !e->alt_attempted || !e->pipe)return kIOReturnNotOpen;
-            for(unsigned i=0;i<c->count;i++)if(e->blocks[i].used)return kIOReturnBusy;
-        }
+    for(unsigned d=0;d<2;d++){
+        struct endpoint *e=&c->ep[d];
+        if(!e->opened || !e->intf || !e->alt_attempted || !e->pipe)return kIOReturnNotOpen;
+        for(unsigned i=0;i<c->count;i++)if(e->blocks[i].used)return kIOReturnBusy;
     }
     return set_rate_request(c->dev,direction?0x01:0x81,hz,actual);
 }

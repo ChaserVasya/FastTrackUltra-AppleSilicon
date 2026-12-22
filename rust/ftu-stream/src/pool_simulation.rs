@@ -87,7 +87,6 @@ struct Fake {
     data: [Vec<Vec<u8>>; 2],
     geometry: Transport,
     capture_constant: f32,
-    rate_hz: u32,
     drift_ppm: i64,
     wall: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
     packet_phase: u64,
@@ -120,7 +119,6 @@ impl Fake {
             transfers: std::array::from_fn(|_| vec![None; 4]),
             geometry: BASELINE,
             capture_constant: 0.,
-            rate_hz: 48000,
             drift_ppm: 0,
             wall: None,
             packet_phase: 0,
@@ -374,20 +372,12 @@ unsafe extern "C" fn config(
     *length = b.len();
     0
 }
-unsafe extern "C" fn rates(ctx: *mut c_void, out: *mut Rates) {
-    let hz = fake(ctx).rate_hz;
+unsafe extern "C" fn rates(_: *mut c_void, out: *mut Rates) {
     *out = Rates {
         status: [0; 2],
-        hz: [hz; 2],
+        hz: [48000; 2],
         actual: [3; 2],
-        raw: [
-            hz as u8,
-            (hz >> 8) as u8,
-            (hz >> 16) as u8,
-            hz as u8,
-            (hz >> 8) as u8,
-            (hz >> 16) as u8,
-        ],
+        raw: [0x80, 0xbb, 0, 0x80, 0xbb, 0],
     };
 }
 unsafe extern "C" fn prepare(ctx: *mut c_void, count: u32) -> i32 {
@@ -1028,10 +1018,9 @@ unsafe extern "C" fn live_fake_set_rate(
     actual: *mut u32,
 ) -> i32 {
     assert!(direction < 2);
-    assert!(matches!(hz, 48000 | 96000));
+    assert_eq!(hz, 48000);
     assert!(!fake(ctx).policy_active);
     assert!(fake(ctx).transfers.iter().flatten().all(Option::is_none));
-    fake(ctx).rate_hz = hz;
     *actual = 3;
     0
 }
@@ -1645,6 +1634,94 @@ fn live_failed_submission_preserves_native_error_and_scheduling_evidence() {
         assert_eq!(s.submit_checked, s.submit_returned);
         assert_eq!(s.pending, [0, 0]);
         assert_eq!(s.submitted, s.completed);
+        assert_eq!(ftu_live_destroy(handle), 0);
+    }
+}
+
+#[cfg(not(feature = "independent-4ms"))]
+static COLD_START_OPENS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(not(feature = "independent-4ms"))]
+static PERSISTENT_COLD_START_OPENS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+
+#[cfg(not(feature = "independent-4ms"))]
+unsafe extern "C" fn cold_start_open(product: u32, location: u32, registry: u64) -> *mut c_void {
+    use std::sync::atomic::Ordering::SeqCst;
+    let attempt = COLD_START_OPENS.fetch_add(1, SeqCst) + 1;
+    let ctx = live_fake_open(product, location, registry);
+    if attempt == 1 {
+        (*ctx.cast::<Fake>()).fault = 19;
+    }
+    ctx
+}
+
+#[cfg(not(feature = "independent-4ms"))]
+unsafe extern "C" fn persistent_cold_start_open(
+    product: u32,
+    location: u32,
+    registry: u64,
+) -> *mut c_void {
+    use std::sync::atomic::Ordering::SeqCst;
+    PERSISTENT_COLD_START_OPENS.fetch_add(1, SeqCst);
+    let ctx = live_fake_open(product, location, registry);
+    (*ctx.cast::<Fake>()).fault = 19;
+    ctx
+}
+
+#[cfg(not(feature = "independent-4ms"))]
+#[test]
+fn clean_first_in_overrun_retries_once_and_admits_audio() {
+    use crate::live::*;
+    use std::sync::atomic::Ordering::SeqCst;
+    COLD_START_OPENS.store(0, SeqCst);
+    let factory = Factory {
+        open: cold_start_open,
+        ops: live_fake_ops,
+        close: live_fake_close,
+        set_rate: live_fake_set_rate,
+        configure_thread: live_fake_configure,
+    };
+    unsafe {
+        let handle = ftu_live_create(&factory, 0x2081, 123);
+        assert_eq!(ftu_live_start(handle, 1), 0);
+        assert_eq!(COLD_START_OPENS.load(SeqCst), 2);
+        let mut status = Status::default();
+        ftu_live_status(handle, &mut status);
+        assert_eq!((status.phase, status.epoch, status.fault), (2, 2, 0));
+        assert!(status.captured >= 512);
+        let mut first = crate::first_failure::Snapshot::default();
+        ftu_live_first_failure(handle, &mut first);
+        assert_eq!(first.header[3], 1);
+        assert_eq!(first.header[14] as i64, -536870168);
+        assert_eq!(first.header[30], 1);
+        assert_eq!(ftu_live_stop(handle, 1), 0);
+        assert_eq!(ftu_live_destroy(handle), 0);
+    }
+}
+
+#[cfg(not(feature = "independent-4ms"))]
+#[test]
+fn persistent_first_in_overrun_stops_after_one_retry() {
+    use crate::live::*;
+    use std::sync::atomic::Ordering::SeqCst;
+    PERSISTENT_COLD_START_OPENS.store(0, SeqCst);
+    let factory = Factory {
+        open: persistent_cold_start_open,
+        ops: live_fake_ops,
+        close: live_fake_close,
+        set_rate: live_fake_set_rate,
+        configure_thread: live_fake_configure,
+    };
+    unsafe {
+        let handle = ftu_live_create(&factory, 0x2081, 123);
+        assert_ne!(ftu_live_start(handle, 1), 0);
+        assert_eq!(PERSISTENT_COLD_START_OPENS.load(SeqCst), 2);
+        let mut status = Status::default();
+        ftu_live_status(handle, &mut status);
+        assert_eq!((status.phase, status.epoch, status.fault), (4, 2, 6));
+        assert_eq!(status.reason, 23);
+        assert_eq!(status.pending, [0, 0]);
+        assert_eq!(ftu_live_stop(handle, 1), 0);
         assert_eq!(ftu_live_destroy(handle), 0);
     }
 }
